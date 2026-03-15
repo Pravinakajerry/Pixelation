@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Electric Burst Animation</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #000;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    
+    <script>
+        const canvas = document.getElementById('canvas');
+        const gl = canvas.getContext('webgl2');
+        
+        if (!gl) {
+            alert('WebGL 2 not supported');
+        }
+        
+        // Resize canvas
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+        
+        // Vertex shader
+        const vertexShaderSource = `#version 300 es
+            in vec2 a_position;
+            out vec2 v_texCoord;
+            
+            void main() {
+                gl_Position = vec4(a_position, 0.0, 1.0);
+                v_texCoord = a_position * 0.5 + 0.5;
+            }
+        `;
+        
+        // Fragment shader
+        const fragmentShaderSource = `#version 300 es
+            precision highp float;
+            
+            in vec2 v_texCoord;
+            out vec4 fragColor;
+            
+            uniform float u_time;
+            uniform vec2 u_resolution;
+            
+            // Better noise function for sharp details
+            float hash(vec2 p) {
+                vec3 p3 = fract(vec3(p.xyx) * vec3(443.897, 441.423, 437.195));
+                p3 += dot(p3, p3.yzx + 19.19);
+                return fract((p3.x + p3.y) * p3.z);
+            }
+            
+            float noise(vec2 p) {
+                vec2 i = floor(p);
+                vec2 f = fract(p);
+                f = f * f * (3.0 - 2.0 * f);
+                
+                float a = hash(i);
+                float b = hash(i + vec2(1.0, 0.0));
+                float c = hash(i + vec2(0.0, 1.0));
+                float d = hash(i + vec2(1.0, 1.0));
+                
+                return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+            }
+            
+            // Create sharp branching patterns
+            float branch(vec2 p, float seed) {
+                float n = 0.0;
+                float amp = 1.0;
+                float freq = 1.0;
+                
+                for (int i = 0; i < 5; i++) {
+                    float layer = noise(p * freq + seed);
+                    layer = abs(layer * 2.0 - 1.0); // Create ridges
+                    layer = pow(layer, 0.3); // Sharpen
+                    n += layer * amp;
+                    amp *= 0.5;
+                    freq *= 2.5;
+                }
+                
+                return n;
+            }
+            
+            void main() {
+                vec2 uv = (v_texCoord - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0);
+                vec2 center = vec2(0.0);
+                
+                float dist = length(uv - center);
+                float angle = atan(uv.y - center.y, uv.x - center.x);
+                
+                // Dark center sphere
+                float sphere = smoothstep(0.06, 0.05, dist);
+                
+                // Create multiple ray layers
+                float rays = 0.0;
+                
+                // Main ray structure
+                for (int i = 0; i < 12; i++) {
+                    float rayAngle = float(i) * 0.524 + u_time * 0.05; // Slow rotation
+                    float angleDiff = abs(mod(angle - rayAngle + 3.14159, 6.28318) - 3.14159);
+                    
+                    // Create ray with sharp falloff
+                    float ray = exp(-angleDiff * angleDiff * 50.0 / (dist + 0.1));
+                    ray *= smoothstep(0.05, 0.1, dist);
+                    ray *= exp(-dist * 0.5);
+                    
+                    // Add branching
+                    float branchNoise = branch(vec2(angle * 5.0, dist * 10.0 - u_time), float(i));
+                    ray *= 1.0 + branchNoise * 2.0;
+                    
+                    rays += ray;
+                }
+                
+                // Finer detail rays
+                for (int i = 0; i < 24; i++) {
+                    float rayAngle = float(i) * 0.262 + u_time * 0.03;
+                    float angleDiff = abs(mod(angle - rayAngle + 3.14159, 6.28318) - 3.14159);
+                    
+                    // Thinner rays
+                    float ray = exp(-angleDiff * angleDiff * 200.0 / (dist + 0.05));
+                    ray *= smoothstep(0.05, 0.15, dist);
+                    ray *= exp(-dist * 1.5);
+                    
+                    // Add noise for organic feel
+                    float n = noise(vec2(angle * 20.0 + float(i), dist * 30.0 - u_time * 2.0));
+                    ray *= n * 0.5 + 0.5;
+                    
+                    rays += ray * 0.3;
+                }
+                
+                // Very fine filaments
+                float filaments = 0.0;
+                for (int i = 0; i < 3; i++) {
+                    float offset = float(i) * 2.094;
+                    float f = branch(vec2(angle * 30.0 + offset, dist * 50.0 - u_time * 1.5), float(i) * 7.0);
+                    f = pow(f, 2.0);
+                    f *= exp(-dist * 3.0);
+                    f *= smoothstep(0.08, 0.2, dist);
+                    filaments += f;
+                }
+                
+                // Combine all elements
+                float intensity = rays * 0.8 + filaments * 0.3;
+                
+                // Add glow around center
+                float glow = exp(-dist * 5.0) * 0.3;
+                intensity += glow;
+                
+                // Apply gamma correction for better contrast
+                intensity = pow(intensity, 0.8);
+                
+                // Final color
+                vec3 color = vec3(intensity);
+                
+                // Mask out the center sphere
+                color *= 1.0 - sphere;
+                
+                // Add slight blue tint to dimmer areas
+                color.b += intensity * 0.1;
+                
+                // Ensure pure black background
+                color *= smoothstep(0.0, 0.01, intensity);
+                
+                fragColor = vec4(color, 1.0);
+            }
+        `;
+        
+        // Compile shader
+        function compileShader(source, type) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error('Shader compilation error:', gl.getShaderInfoLog(shader));
+                gl.deleteShader(shader);
+                return null;
+            }
+            
+            return shader;
+        }
+        
+        // Create shader program
+        const vertexShader = compileShader(vertexShaderSource, gl.VERTEX_SHADER);
+        const fragmentShader = compileShader(fragmentShaderSource, gl.FRAGMENT_SHADER);
+        
+        const program = gl.createProgram();
+        gl.attachShader(program, vertexShader);
+        gl.attachShader(program, fragmentShader);
+        gl.linkProgram(program);
+        
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            console.error('Program linking error:', gl.getProgramInfoLog(program));
+        }
+        
+        // Set up geometry (full screen quad)
+        const positions = new Float32Array([
+            -1, -1,
+             1, -1,
+            -1,  1,
+             1,  1,
+        ]);
+        
+        const positionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+        
+        const positionLocation = gl.getAttribLocation(program, 'a_position');
+        
+        // Get uniform locations
+        const timeLocation = gl.getUniformLocation(program, 'u_time');
+        const resolutionLocation = gl.getUniformLocation(program, 'u_resolution');
+        
+        // Animation loop
+        let startTime = Date.now();
+        
+        function render() {
+            const currentTime = (Date.now() - startTime) * 0.001;
+            
+            gl.useProgram(program);
+            
+            // Set uniforms
+            gl.uniform1f(timeLocation, currentTime);
+            gl.uniform2f(resolutionLocation, canvas.width, canvas.height);
+            
+            // Set up attributes
+            gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+            gl.enableVertexAttribArray(positionLocation);
+            gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+            
+            // Draw
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            
+            requestAnimationFrame(render);
+        }
+        
+        render();
+    </script>
+</body>
+</html>
