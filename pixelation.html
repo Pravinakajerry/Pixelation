@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pixel Disintegration Effect</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.js"></script>
+    <style>
+        body { margin: 0; display: flex; justify-content: center; align-items: center; height: 100vh; background-color: #333; }
+        canvas { border: 1px solid #fff; }
+        .controls {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background-color: rgba(0,0,0,0.7);
+            padding: 10px;
+            border-radius: 5px;
+            color: white;
+            font-family: sans-serif;
+        }
+        .controls label { display: block; margin-bottom: 5px; }
+        .controls input { width: 150px; margin-bottom: 10px;}
+    </style>
+</head>
+<body>
+    <div class="controls">
+        <label for="pixelSize">Pixel Size: <span id="pixelSizeVal">10</span></label>
+        <input type="range" id="pixelSize" min="2" max="30" value="10">
+
+        <label for="densityFactor">Core Density: <span id="densityFactorVal">0.4</span></label>
+        <input type="range" id="densityFactor" min="0.1" max="1.0" value="0.4" step="0.05">
+
+        <label for="bgThreshold">Background Threshold: <span id="bgThresholdVal">200</span></label>
+        <input type="range" id="bgThreshold" min="0" max="255" value="200">
+
+        <label for="minProbability">Min Draw Probability: <span id="minProbabilityVal">0.05</span></label>
+        <input type="range" id="minProbability" min="0.0" max="0.5" value="0.05" step="0.01">
+    </div>
+    <script>
+        let capture;
+        let pixelSizeSlider, densityFactorSlider, bgThresholdSlider, minProbabilitySlider;
+        let pixelSizeValSpan, densityFactorValSpan, bgThresholdValSpan, minProbabilityValSpan;
+
+        let camWidth = 640;
+        let camHeight = 480;
+
+        function setup() {
+            createCanvas(camWidth, camHeight);
+            
+            // Attempt to get specific camera if multiple are available
+            // This part is more complex and might require listing devices first.
+            // For simplicity, we'll use the default.
+            let constraints = {
+                video: {
+                    width: { ideal: camWidth },
+                    height: { ideal: camHeight }
+                }
+            };
+            capture = createCapture(constraints, function(stream) {
+                console.log("Camera stream started");
+            });
+            capture.size(camWidth, camHeight); // Ensure capture buffer matches desired processing size
+            capture.hide(); // Hide the default HTML5 video element
+            noStroke();
+
+            // --- Controls ---
+            pixelSizeSlider = select('#pixelSize');
+            densityFactorSlider = select('#densityFactor');
+            bgThresholdSlider = select('#bgThreshold');
+            minProbabilitySlider = select('#minProbability');
+
+            pixelSizeValSpan = select('#pixelSizeVal');
+            densityFactorValSpan = select('#densityFactorVal');
+            bgThresholdValSpan = select('#bgThresholdVal');
+            minProbabilityValSpan = select('#minProbabilityVal');
+
+            pixelSizeSlider.input(() => pixelSizeValSpan.html(pixelSizeSlider.value()));
+            densityFactorSlider.input(() => densityFactorValSpan.html(densityFactorSlider.value()));
+            bgThresholdSlider.input(() => bgThresholdValSpan.html(bgThresholdSlider.value()));
+            minProbabilitySlider.input(() => minProbabilityValSpan.html(minProbabilitySlider.value()));
+        }
+
+        function draw() {
+            background(255); // White background like the example
+
+            if (!capture || !capture.loadedmetadata) {
+                // Display a loading message or placeholder until the camera is ready
+                fill(0);
+                textAlign(CENTER, CENTER);
+                text("Loading camera...", width / 2, height / 2);
+                return;
+            }
+            
+            capture.loadPixels(); // Load pixels from the video capture
+
+            if (capture.pixels.length === 0) {
+                 // Still loading or error
+                fill(0);
+                textAlign(CENTER, CENTER);
+                text("Waiting for camera pixels...", width / 2, height / 2);
+                return;
+            }
+
+            let currentPixelSize = int(pixelSizeSlider.value());
+            let densityFactor = float(densityFactorSlider.value()); // 0.1 (small core) to 1.0 (full core)
+            let bgThreshold = int(bgThresholdSlider.value()); // Pixels brighter than this are considered background
+            let minDrawProbability = float(minProbabilitySlider.value());
+
+
+            // Iterate over the canvas in steps of pixelSize
+            for (let y = 0; y < height; y += currentPixelSize) {
+                for (let x = 0; x < width; x += currentPixelSize) {
+                    
+                    // Get the color from the center of the current "pixel block" in the capture
+                    // Map canvas coordinates to capture coordinates
+                    let captureX = floor(map(x + currentPixelSize / 2, 0, width, 0, capture.width));
+                    let captureY = floor(map(y + currentPixelSize / 2, 0, height, 0, capture.height));
+                    
+                    // Ensure coordinates are within capture bounds
+                    captureX = constrain(captureX, 0, capture.width - 1);
+                    captureY = constrain(captureY, 0, capture.height - 1);
+
+                    let c = capture.get(captureX, captureY); // Get color [r, g, b, a]
+
+                    // Simple "human extraction": calculate brightness
+                    // If the pixel is too bright, assume it's background and skip
+                    let R = c[0];
+                    let G = c[1];
+                    let B = c[2];
+                    let brightness = (R + G + B) / 3;
+
+                    if (brightness < bgThreshold) { // Only process if it's darker than background threshold
+                        // Calculate distance from the center of the canvas
+                        // The effect in the image seems to radiate from the center of the figure
+                        let distToCenter = dist(x + currentPixelSize / 2, y + currentPixelSize / 2, width / 2, height / 2);
+                        
+                        // Max possible distance from center (e.g., to a corner)
+                        let maxDist = dist(0, 0, width / 2, height / 2);
+
+                        // Calculate probability of drawing this pixel
+                        // Pixels closer to the center are more likely to be drawn
+                        // `densityFactor` controls how large the "solid" core is
+                        // If distToCenter is within (maxDist * densityFactor), probability is 1
+                        // Otherwise, it fades out
+                        let probability = 1.0;
+                        if (distToCenter > maxDist * densityFactor) {
+                            probability = map(distToCenter, maxDist * densityFactor, maxDist, 1.0, minDrawProbability);
+                            probability = constrain(probability, minDrawProbability, 1.0);
+                        }
+                        
+                        // Add a slight bias for darker pixels to be more "solid"
+                        // This helps preserve darker features like hair a bit more, similar to the example
+                        let darknessFactor = map(brightness, 0, bgThreshold, 1.2, 1.0); // Darker pixels get a slight boost
+                        probability *= constrain(darknessFactor, 1.0, 1.2);
+
+
+                        if (random(1) < probability) {
+                            fill(R, G, B);
+                            rect(x, y, currentPixelSize, currentPixelSize);
+                        }
+                    }
+                }
+            }
+        }
+
+    </script>
+</body>
+</html>
